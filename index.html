@@ -1,0 +1,544 @@
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>RouteGuard | Navigation & Fleet Intelligence</title>
+
+    <link rel="stylesheet" href="/style.css">
+
+    <link
+        rel="stylesheet"
+        href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    >
+
+    <style>
+        .dashboard-extra {
+            padding: 25px;
+            display: grid;
+            gap: 22px;
+        }
+
+        .dashboard-title {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .dashboard-title h2 {
+            margin: 0;
+        }
+
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+        }
+
+        .dashboard-card {
+            background: white;
+            border: 1px solid #e5e7eb;
+            border-radius: 12px;
+            padding: 20px;
+        }
+
+        .dashboard-card p {
+            color: #64748b;
+            margin: 0 0 12px;
+        }
+
+        .dashboard-card h2 {
+            margin: 0;
+            font-size: 27px;
+            color: #172554;
+        }
+
+        .dashboard-section {
+            background: white;
+            border: 1px solid #e5e7eb;
+            border-radius: 12px;
+            padding: 22px;
+            min-width: 0;
+        }
+
+        .dashboard-section h2 {
+            margin-top: 0;
+        }
+
+        .dashboard-table-wrapper {
+            overflow-x: auto;
+        }
+
+        .dashboard-table {
+            width: 100%;
+            border-collapse: collapse;
+            text-align: left;
+        }
+
+        .dashboard-table th,
+        .dashboard-table td {
+            padding: 13px;
+            border-bottom: 1px solid #e5e7eb;
+            white-space: nowrap;
+        }
+
+        .dashboard-table th {
+            color: #64748b;
+            font-size: 13px;
+        }
+
+        .dashboard-table td {
+            font-size: 14px;
+        }
+
+        .empty-state {
+            color: #64748b;
+            padding: 18px 0;
+            font-size: 14px;
+        }
+
+        .assistant-panel {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            padding: 18px;
+            border-radius: 10px;
+        }
+
+        .assistant-panel p {
+            color: #475569;
+            line-height: 1.6;
+        }
+
+        .assistant-output {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .system-label {
+            color: #64748b;
+            font-size: 13px;
+        }
+
+        /* LIVE DEVIATION PANEL */
+
+        .deviation-panel {
+            background: white;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 20px;
+            margin-top: 18px;
+        }
+
+        .deviation-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .deviation-header h3 {
+            margin: 0;
+            color: #172554;
+        }
+
+        .deviation-status {
+            display: inline-block;
+            padding: 7px 12px;
+            border-radius: 20px;
+            background: #ecfdf5;
+            color: #047857;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .deviation-status.warning {
+            background: #fff7ed;
+            color: #c2410c;
+        }
+
+        .deviation-status.error {
+            background: #fef2f2;
+            color: #b91c1c;
+        }
+
+        .deviation-distance {
+            margin: 18px 0;
+            font-size: 30px;
+            font-weight: 700;
+            color: #172554;
+        }
+
+        .deviation-message {
+            color: #475569;
+            line-height: 1.6;
+        }
+
+        .warning-history {
+            margin-top: 18px;
+            border-top: 1px solid #e5e7eb;
+            padding-top: 15px;
+        }
+
+        .warning-history h4 {
+            margin: 0 0 12px;
+        }
+
+        .warning-history-list {
+            display: grid;
+            gap: 9px;
+        }
+
+        .warning-item {
+            padding: 11px;
+            background: #fff7ed;
+            border-radius: 8px;
+            border-left: 4px solid #f97316;
+            font-size: 13px;
+            color: #7c2d12;
+        }
+
+        .warning-empty {
+            color: #64748b;
+            font-size: 13px;
+        }
+
+        @media (max-width: 850px) {
+            .dashboard-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .dashboard-extra {
+                padding: 15px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- HEADER -->
+
+    <header>
+        <div class="header-content">
+            <div>
+                <h1>RouteGuard</h1>
+                <p>Intelligent Navigation & Fleet Monitoring System</p>
+            </div>
+
+            <div class="system-status">
+                <span class="status-dot"></span>
+                System Interface
+            </div>
+        </div>
+    </header>
+
+    <!-- NAVIGATION AND MAP -->
+
+    <main>
+
+        <section class="route-panel">
+
+            <h2>Plan Your Journey</h2>
+
+            <p class="description">
+                Plan a journey and preserve the original road route.
+                RouteGuard warns when a driver moves away from it.
+            </p>
+
+            <div class="input-group">
+                <label for="start">Starting Location</label>
+                <input
+                    type="text"
+                    id="start"
+                    placeholder="Enter starting location"
+                    autocomplete="off"
+                >
+            </div>
+
+            <div class="input-group">
+                <label for="destination">Destination</label>
+                <input
+                    type="text"
+                    id="destination"
+                    placeholder="Enter destination"
+                    autocomplete="off"
+                >
+            </div>
+
+            <button id="findRoute" class="primary-button">
+                Find My Route
+            </button>
+
+            <div class="navigation-controls">
+                <button id="startNavigation" class="start-button">
+                    Start Live Navigation
+                </button>
+
+                <button id="stopNavigation" class="stop-button">
+                    Stop Navigation
+                </button>
+            </div>
+
+            <div class="status-container">
+                <h3>Navigation Status</h3>
+                <p id="status">
+                    Enter your journey details to begin.
+                </p>
+            </div>
+
+            <!-- LIVE DEVIATION WARNING -->
+
+            <section class="deviation-panel">
+
+                <div class="deviation-header">
+                    <h3>Live Route Protection</h3>
+
+                    <span
+                        id="deviationStatus"
+                        class="deviation-status"
+                    >
+                        Waiting for GPS
+                    </span>
+                </div>
+
+                <p class="system-label">
+                    Monitoring distance from the original locked route
+                </p>
+
+                <div class="deviation-distance">
+                    <span id="deviationDistance">--</span>
+                    <span style="font-size: 15px;">metres</span>
+                </div>
+
+                <p
+                    id="deviationMessage"
+                    class="deviation-message"
+                    aria-live="polite"
+                >
+                    Start navigation to monitor your distance from
+                    the original route.
+                </p>
+
+                <div class="warning-history">
+
+                    <h4>Warning History</h4>
+
+                    <div
+                        id="warningHistory"
+                        class="warning-history-list"
+                        aria-live="polite"
+                    >
+                        <p class="warning-empty">
+                            No deviation warnings recorded.
+                        </p>
+                    </div>
+
+                </div>
+
+            </section>
+
+            <div class="route-info">
+                <h3>Route Protection</h3>
+
+                <ul>
+                    <li>Original route preservation</li>
+                    <li>Live GPS tracking</li>
+                    <li>Route deviation detection</li>
+                    <li>Driver warning system</li>
+                    <li>No automatic rerouting</li>
+                </ul>
+            </div>
+
+        </section>
+
+        <!-- MAP -->
+
+        <section class="map-panel">
+
+            <div class="map-heading">
+                <h2>Live Navigation Map</h2>
+                <span>OpenStreetMap</span>
+            </div>
+
+            <div id="map"></div>
+
+            <div class="map-footer">
+                <span>
+                    <span class="legend-blue"></span>
+                    Original Route
+                </span>
+
+                <span>
+                    <span class="legend-location"></span>
+                    Your Location
+                </span>
+            </div>
+
+        </section>
+
+    </main>
+
+    <!-- ADMIN DASHBOARD -->
+
+    <section class="dashboard-extra">
+
+        <div class="dashboard-title">
+            <div>
+                <h2>RouteGuard Admin Dashboard</h2>
+                <p class="system-label">
+                    Journey monitoring and operational intelligence
+                </p>
+            </div>
+
+            <span class="system-label">
+                Data connected through backend APIs
+            </span>
+        </div>
+
+        <!-- SUMMARY CARDS -->
+
+        <div class="dashboard-grid">
+
+            <div class="dashboard-card">
+                <p>Total Journeys Recorded</p>
+                <h2 id="totalJourneys">--</h2>
+            </div>
+
+            <div class="dashboard-card">
+                <p>GPS Records</p>
+                <h2 id="totalGpsRecords">--</h2>
+            </div>
+
+            <div class="dashboard-card">
+                <p>Recorded Deviations</p>
+                <h2 id="totalDeviations">--</h2>
+            </div>
+
+        </div>
+
+        <!-- JOURNEY HISTORY -->
+
+        <section class="dashboard-section">
+
+            <h2>Journey History</h2>
+
+            <p class="system-label">
+                Saved journeys and their recorded information
+            </p>
+
+            <div class="dashboard-table-wrapper">
+
+                <table class="dashboard-table">
+
+                    <thead>
+                        <tr>
+                            <th>Journey ID</th>
+                            <th>Starting Location</th>
+                            <th>Destination</th>
+                            <th>Created At</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="journeyHistory">
+                        <tr>
+                            <td colspan="5" class="empty-state">
+                                Journey records will appear here.
+                            </td>
+                        </tr>
+                    </tbody>
+
+                </table>
+
+            </div>
+
+        </section>
+
+        <!-- AI ASSISTANT -->
+
+        <section class="dashboard-section">
+
+            <h2>RouteGuard AI Assistant</h2>
+
+            <p class="system-label">
+                LLM-powered journey analysis for administrators
+            </p>
+
+            <div class="assistant-panel">
+
+                <h3>Journey Intelligence</h3>
+
+                <p>
+                    The assistant will summarize recorded journeys,
+                    identify recorded route deviations and explain
+                    GPS observations.
+                </p>
+
+                <div
+                    id="assistantOutput"
+                    class="assistant-output"
+                    aria-live="polite"
+                >
+                    AI assistant is ready for backend integration.
+                </div>
+
+            </div>
+
+        </section>
+
+        <!-- SYSTEM INFORMATION -->
+
+        <section class="dashboard-section">
+
+            <h2>System Information</h2>
+
+            <p>
+                <strong>Navigation:</strong>
+                Original route protection
+            </p>
+
+            <p>
+                <strong>Backend:</strong>
+                Python Flask
+            </p>
+
+            <p>
+                <strong>Database:</strong>
+                SQLite
+            </p>
+
+            <p>
+                <strong>Machine Learning:</strong>
+                Route deviation prediction module
+            </p>
+
+            <p>
+                <strong>Language Model:</strong>
+                OpenAI API integration
+            </p>
+
+            <p class="system-label">
+                Module availability and operational status will be
+                displayed after integration.
+            </p>
+
+        </section>
+
+    </section>
+
+    <!-- LEAFLET -->
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <!-- ROUTEGUARD JAVASCRIPT -->
+
+    <script src="/script.js"></script>
+
+</body>
+</html>

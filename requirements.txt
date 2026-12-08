@@ -1,0 +1,10 @@
+
+Flask
+python-dotenv
+openai
+pandas
+numpy
+scikit-learn
+joblib
+psycopg[binary]
+supabase>=2.34.0
