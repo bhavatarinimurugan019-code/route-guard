@@ -1,164 +1,162 @@
 
-// ==========================================
-// ROUTEGUARD - COMPLETE NAVIGATION SYSTEM
-// ==========================================
+// ============================================
+// ROUTEGUARD - COMPLETE FRONTEND JAVASCRIPT
+// ============================================
 
-// MAP INITIALIZATION
+// CONFIGURATION
+const API_BASE = "";
+const MAX_GPS_ACCURACY = 50;
+const DEVIATION_THRESHOLD = 60;
 
-const map = L.map("map").setView([10.6583, 77.0085], 13);
+// APPLICATION STATE
+let routeMap = null;
+let originalRoute = [];
+let originalRouteLayer = null;
 
-L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    attribution: "&copy; OpenStreetMap contributors"
-}).addTo(map);
-
-
-// ==========================================
-// GLOBAL VARIABLES
-// ==========================================
-
-let routeCoordinates = [];
-let routeLine = null;
+let currentMarker = null;
+let accuracyCircle = null;
 let startMarker = null;
 let destinationMarker = null;
-let currentMarker = null;
 
-let activeJourneyId = null;
-let watchId = null;
+let currentJourneyId = null;
 let isNavigating = false;
+let gpsWatchId = null;
 
 let previousHeading = null;
 let previousDeviationState = false;
-let warningCount = 0;
+let warningHistory = [];
 
-const DEVIATION_THRESHOLD = 60;
-const MAX_GPS_ACCURACY = 30;
-
-
-// ==========================================
+// ============================================
 // HTML ELEMENTS
-// ==========================================
+// ============================================
 
 const startInput = document.getElementById("start");
 const destinationInput = document.getElementById("destination");
-
-const statusElement = document.getElementById("status");
 
 const findRouteButton = document.getElementById("findRoute");
 const startNavigationButton = document.getElementById("startNavigation");
 const stopNavigationButton = document.getElementById("stopNavigation");
 
-const totalJourneysElement = document.getElementById("totalJourneys");
-const totalGpsRecordsElement = document.getElementById("totalGpsRecords");
-const totalDeviationsElement = document.getElementById("totalDeviations");
+const statusElement = document.getElementById("status");
 
-const journeyHistoryElement = document.getElementById("journeyHistory");
-const assistantOutputElement = document.getElementById("assistantOutput");
-
-const deviationStatusElement = document.getElementById("deviationStatus");
-const deviationDistanceElement = document.getElementById("deviationDistance");
-const deviationMessageElement = document.getElementById("deviationMessage");
-const warningHistoryElement = document.getElementById("warningHistory");
-
-
-// ==========================================
-// STATUS
-// ==========================================
+// ============================================
+// STATUS MESSAGE
+// ============================================
 
 function showStatus(message) {
     if (statusElement) {
         statusElement.textContent = message;
     }
+
+    console.log("RouteGuard:", message);
 }
 
+// ============================================
+// API HELPER
+// ============================================
 
-// ==========================================
-// DEVIATION PANEL
-// ==========================================
+async function apiRequest(endpoint, options = {}) {
 
-function updateDeviationPanel(distance, state, message) {
-
-    if (deviationDistanceElement) {
-        deviationDistanceElement.textContent =
-            Number.isFinite(distance) ? Math.round(distance) : "--";
-    }
-
-    if (deviationStatusElement) {
-        deviationStatusElement.className = "deviation-status";
-
-        if (state === "warning") {
-            deviationStatusElement.textContent = "Deviation Detected";
-            deviationStatusElement.classList.add("warning");
-        } else if (state === "error") {
-            deviationStatusElement.textContent = "GPS Unavailable";
-            deviationStatusElement.classList.add("error");
-        } else if (state === "waiting") {
-            deviationStatusElement.textContent = "Waiting for GPS";
-        } else {
-            deviationStatusElement.textContent = "On Original Route";
+    const response = await fetch(API_BASE + endpoint, {
+        ...options,
+        headers: {
+            "Content-Type": "application/json",
+            ...(options.headers || {})
         }
+    });
+
+    let data;
+
+    try {
+        data = await response.json();
+    } catch {
+        throw new Error(
+            "Server returned an invalid response. HTTP " + response.status
+        );
     }
 
-    if (deviationMessageElement) {
-        deviationMessageElement.textContent = message;
+    if (!response.ok) {
+        throw new Error(
+            data.error || "Server request failed. HTTP " + response.status
+        );
     }
+
+    return data;
 }
 
+// ============================================
+// INITIALIZE MAP
+// ============================================
 
-// ==========================================
-// WARNING HISTORY
-// ==========================================
+function initializeMap() {
 
-function addWarningToHistory(distance) {
-
-    if (!warningHistoryElement) return;
-
-    warningCount++;
-
-    const emptyMessage =
-        warningHistoryElement.querySelector(".warning-empty");
-
-    if (emptyMessage) {
-        emptyMessage.remove();
+    if (typeof L === "undefined") {
+        showStatus("Leaflet could not load. Check your internet connection.");
+        return;
     }
 
-    const warningItem = document.createElement("div");
+    const mapContainer = document.getElementById("map");
 
-    warningItem.className = "warning-item";
-
-    const time = new Date().toLocaleTimeString();
-
-    warningItem.textContent =
-        `Warning ${warningCount} | ${time} | ${Math.round(distance)} metres from original route`;
-
-    warningHistoryElement.prepend(warningItem);
-
-    // Keep the latest 10 warnings in the interface
-
-    while (warningHistoryElement.children.length > 10) {
-        warningHistoryElement.lastElementChild.remove();
+    if (!mapContainer) {
+        console.error("Map container not found.");
+        return;
     }
+
+    if (routeMap) return;
+
+    routeMap = L.map("map").setView(
+        [10.6583, 77.0085],
+        13
+    );
+
+    const tileLayer = L.tileLayer(
+        "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        {
+            attribution: "&copy; OpenStreetMap contributors",
+            maxZoom: 19
+        }
+    );
+
+    tileLayer.addTo(routeMap);
+
+    tileLayer.on("tileerror", function () {
+        showStatus("Map tiles could not load. Check your internet connection.");
+    });
+
+    routeMap.whenReady(function () {
+        routeMap.invalidateSize();
+        console.log("RouteGuard map initialized.");
+    });
+
+    setTimeout(function () {
+        routeMap.invalidateSize();
+    }, 300);
 }
 
-
-// ==========================================
+// ============================================
 // LOCATION SEARCH
-// ==========================================
+// ============================================
 
-async function searchLocation(place) {
+async function geocodeLocation(locationName) {
 
-    const url =
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(place)}`;
+    const url = new URL(
+        "https://nominatim.openstreetmap.org/search"
+    );
+
+    url.searchParams.set("q", locationName);
+    url.searchParams.set("format", "json");
+    url.searchParams.set("limit", "1");
 
     const response = await fetch(url);
 
     if (!response.ok) {
-        throw new Error("Location search failed.");
+        throw new Error("Location search service is unavailable.");
     }
 
     const results = await response.json();
 
     if (!results.length) {
-        throw new Error(`Location not found: ${place}`);
+        throw new Error("Location not found: " + locationName);
     }
 
     return [
@@ -167,15 +165,84 @@ async function searchLocation(place) {
     ];
 }
 
+// ============================================
+// DISTANCE CALCULATION
+// ============================================
 
-// ==========================================
-// FIND LOCKED ROUTE
-// ==========================================
+function distanceFromSegment(point, start, end) {
 
-async function findRoute() {
+    const latScale = 111320;
 
-    if (isNavigating) {
-        showStatus("Stop the current journey before planning another route.");
+    const lonScale =
+        111320 * Math.cos(point[0] * Math.PI / 180);
+
+    const px = point[1] * lonScale;
+    const py = point[0] * latScale;
+
+    const ax = start[1] * lonScale;
+    const ay = start[0] * latScale;
+
+    const bx = end[1] * lonScale;
+    const by = end[0] * latScale;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+
+    const lengthSquared = dx * dx + dy * dy;
+
+    if (lengthSquared === 0) {
+        return Math.hypot(px - ax, py - ay);
+    }
+
+    let t = (
+        (px - ax) * dx +
+        (py - ay) * dy
+    ) / lengthSquared;
+
+    t = Math.max(0, Math.min(1, t));
+
+    const nearestX = ax + t * dx;
+    const nearestY = ay + t * dy;
+
+    return Math.hypot(
+        px - nearestX,
+        py - nearestY
+    );
+}
+
+function getDistanceFromRoute(position) {
+
+    if (originalRoute.length < 2) {
+        return 0;
+    }
+
+    let minimumDistance = Infinity;
+
+    for (let i = 0; i < originalRoute.length - 1; i++) {
+
+        const distance = distanceFromSegment(
+            position,
+            originalRoute[i],
+            originalRoute[i + 1]
+        );
+
+        minimumDistance = Math.min(
+            minimumDistance,
+            distance
+        );
+    }
+
+    return minimumDistance;
+}
+
+// ============================================
+// FIND ORIGINAL ROUTE
+// ============================================
+
+async function findOriginalRoute() {
+
+    if (!startInput || !destinationInput) {
+        showStatus("Location input fields are missing.");
         return;
     }
 
@@ -183,247 +250,200 @@ async function findRoute() {
     const destination = destinationInput.value.trim();
 
     if (!start || !destination) {
-        showStatus("Enter both starting point and destination.");
+        showStatus("Enter both starting location and destination.");
         return;
     }
 
+    if (isNavigating) {
+        showStatus("Stop navigation before planning another route.");
+        return;
+    }
+
+    if (!routeMap) {
+        showStatus("Map is not initialized.");
+        return;
+    }
+
+    findRouteButton.disabled = true;
+
+    showStatus("Searching for locations and calculating your route...");
+
     try {
 
-        showStatus("Finding your original route...");
+        const startCoordinates = await geocodeLocation(start);
+        const destinationCoordinates = await geocodeLocation(destination);
 
-        const startCoordinates = await searchLocation(start);
-        const destinationCoordinates = await searchLocation(destination);
+        const routeUrl =
+            "https://router.project-osrm.org/route/v1/driving/" +
+            startCoordinates[1] + "," +
+            startCoordinates[0] + ";" +
+            destinationCoordinates[1] + "," +
+            destinationCoordinates[0] +
+            "?overview=full&geometries=geojson";
 
-        const url =
-            `https://router.project-osrm.org/route/v1/driving/` +
-            `${startCoordinates[1]},${startCoordinates[0]};` +
-            `${destinationCoordinates[1]},${destinationCoordinates[0]}` +
-            `?overview=full&geometries=geojson`;
+        const routeResponse = await fetch(routeUrl);
 
-        const response = await fetch(url);
-
-        if (!response.ok) {
-            throw new Error("Routing service unavailable.");
+        if (!routeResponse.ok) {
+            throw new Error("Routing service is unavailable.");
         }
 
-        const data = await response.json();
+        const routeData = await routeResponse.json();
 
-        if (!data.routes || !data.routes.length) {
-            throw new Error("No route found.");
+        if (
+            routeData.code !== "Ok" ||
+            !routeData.routes ||
+            !routeData.routes.length
+        ) {
+            throw new Error("No driving route was found.");
         }
 
-        routeCoordinates = data.routes[0].geometry.coordinates.map(
-            point => [point[1], point[0]]
+        const coordinates =
+            routeData.routes[0].geometry.coordinates;
+
+        const newRoute = coordinates.map(function (point) {
+            return [point[1], point[0]];
+        });
+
+        // Save journey to backend
+
+        const journey = await apiRequest(
+            "/api/journeys",
+            {
+                method: "POST",
+                body: JSON.stringify({
+                    start_location: start,
+                    destination: destination
+                })
+            }
         );
 
-        if (routeLine) map.removeLayer(routeLine);
-        if (startMarker) map.removeLayer(startMarker);
-        if (destinationMarker) map.removeLayer(destinationMarker);
-        if (currentMarker) map.removeLayer(currentMarker);
+        // Update original route after journey is saved
 
-        currentMarker = null;
+        currentJourneyId = journey.journey_id;
+        originalRoute = newRoute;
 
-        routeLine = L.polyline(routeCoordinates, {
-            color: "#2563eb",
-            weight: 6
-        }).addTo(map);
+        // Remove previous route
+
+        if (originalRouteLayer) {
+            routeMap.removeLayer(originalRouteLayer);
+        }
+
+        if (startMarker) {
+            routeMap.removeLayer(startMarker);
+        }
+
+        if (destinationMarker) {
+            routeMap.removeLayer(destinationMarker);
+        }
+
+        // Draw locked original route
+
+        originalRouteLayer = L.polyline(
+            originalRoute,
+            {
+                color: "#2563eb",
+                weight: 6,
+                opacity: 0.85
+            }
+        ).addTo(routeMap);
 
         startMarker = L.marker(startCoordinates)
-            .addTo(map)
-            .bindPopup("Starting Location");
+            .addTo(routeMap)
+            .bindPopup("Journey Start");
 
         destinationMarker = L.marker(destinationCoordinates)
-            .addTo(map)
-            .bindPopup("Destination");
+            .addTo(routeMap)
+            .bindPopup("Journey Destination");
 
-        map.fitBounds(routeLine.getBounds());
+        routeMap.fitBounds(
+            originalRouteLayer.getBounds(),
+            { padding: [40, 40] }
+        );
 
         previousDeviationState = false;
-        warningCount = 0;
+        previousHeading = null;
+        warningHistory = [];
 
-        if (warningHistoryElement) {
-            warningHistoryElement.innerHTML =
-                '<p class="warning-empty">No deviation warnings recorded.</p>';
-        }
+        renderWarningHistory();
 
         updateDeviationPanel(
             NaN,
-            "waiting",
-            "Original route created. Start navigation to monitor route deviation."
+            "normal",
+            "Original route created. Start navigation when ready."
         );
 
-        showStatus("Original route created and locked.");
+        showStatus(
+            "Original route created and saved. Journey ID: " +
+            currentJourneyId
+        );
+
+        await loadDashboard();
 
     } catch (error) {
+
+        console.error("Route planning error:", error);
+
         showStatus(error.message);
+
+    } finally {
+
+        findRouteButton.disabled = false;
     }
 }
 
+// ============================================
+// START LIVE GPS NAVIGATION
+// ============================================
 
-// ==========================================
-// CREATE JOURNEY
-// ==========================================
+function startNavigation() {
 
-async function createJourney() {
-
-    const response = await fetch("/api/journeys", {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            start_location: startInput.value.trim(),
-            destination: destinationInput.value.trim()
-        })
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-        throw new Error(data.error || "Could not save journey.");
+    if (!routeMap || originalRoute.length < 2) {
+        showStatus("Find and save your original route first.");
+        return;
     }
 
-    return data.journey_id;
-}
+    if (!currentJourneyId) {
+        showStatus("Journey has not been saved. Find your route again.");
+        return;
+    }
 
+    if (!navigator.geolocation) {
+        showStatus("Your browser does not support GPS location.");
+        return;
+    }
 
-// ==========================================
-// DISTANCE FROM ORIGINAL ROUTE
-// ==========================================
+    if (!window.isSecureContext) {
+        showStatus("GPS requires HTTPS or localhost.");
+        return;
+    }
 
-function getDistanceFromRoute(position) {
+    if (isNavigating) {
+        showStatus("Navigation is already active.");
+        return;
+    }
 
-    if (!routeCoordinates.length) return Infinity;
+    isNavigating = true;
 
-    const currentPoint = map.latLngToLayerPoint(position);
+    previousHeading = null;
+    previousDeviationState = false;
 
-    let minimumDistance = Infinity;
+    showStatus("Requesting your live GPS location...");
 
-    for (let i = 0; i < routeCoordinates.length - 1; i++) {
-
-        const start = map.latLngToLayerPoint(routeCoordinates[i]);
-        const end = map.latLngToLayerPoint(routeCoordinates[i + 1]);
-
-        const dx = end.x - start.x;
-        const dy = end.y - start.y;
-
-        const lengthSquared = dx * dx + dy * dy;
-
-        let t = 0;
-
-        if (lengthSquared !== 0) {
-
-            t = (
-                (currentPoint.x - start.x) * dx +
-                (currentPoint.y - start.y) * dy
-            ) / lengthSquared;
+    gpsWatchId = navigator.geolocation.watchPosition(
+        handleLocationUpdate,
+        handleLocationError,
+        {
+            enableHighAccuracy: true,
+            maximumAge: 0,
+            timeout: 20000
         }
+    );
 
-        t = Math.max(0, Math.min(1, t));
-
-        const nearestPoint = L.point(
-            start.x + t * dx,
-            start.y + t * dy
-        );
-
-        const nearestLatLng = map.layerPointToLatLng(nearestPoint);
-
-        const distance = map.distance(position, nearestLatLng);
-
-        minimumDistance = Math.min(minimumDistance, distance);
-    }
-
-    return minimumDistance;
 }
 
-
-// ==========================================
-// SAVE GPS RECORD
-// ==========================================
-
-async function saveGpsRecord(position, distance, headingChange) {
-
-    if (!activeJourneyId) return;
-
-    const coordinates = position.coords;
-
-    try {
-
-        const response = await fetch("/api/gps", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                journey_id: activeJourneyId,
-                latitude: coordinates.latitude,
-                longitude: coordinates.longitude,
-                accuracy: coordinates.accuracy,
-                speed: coordinates.speed === null
-                    ? null
-                    : coordinates.speed * 3.6,
-                heading: coordinates.heading,
-                heading_change: headingChange,
-                distance_from_route: distance
-            })
-        });
-
-        if (!response.ok) {
-            console.error("GPS record could not be saved.");
-            return;
-        }
-
-        loadDashboardStats();
-
-    } catch (error) {
-        console.error("GPS storage error:", error);
-    }
-}
-
-
-// ==========================================
-// MACHINE LEARNING PREDICTION
-// ==========================================
-
-async function getMLPrediction(position, distance, headingChange) {
-
-    const coordinates = position.coords;
-
-    try {
-
-        const response = await fetch("/api/ml/predict", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                gps_accuracy: coordinates.accuracy,
-                speed: coordinates.speed === null
-                    ? 0
-                    : coordinates.speed * 3.6,
-                distance_from_route: distance,
-                heading_change: headingChange
-            })
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-            throw new Error(data.error || "ML prediction failed.");
-        }
-
-        return data;
-
-    } catch (error) {
-        console.error("ML prediction error:", error);
-        return null;
-    }
-}
-
-
-// ==========================================
-// HANDLE GPS LOCATION
-// ==========================================
+// ============================================
+// HANDLE LIVE GPS UPDATE
+// ============================================
 
 async function handleLocationUpdate(position) {
 
@@ -436,20 +456,80 @@ async function handleLocationUpdate(position) {
         coordinates.longitude
     ];
 
+    // Update live location marker
+
+    if (currentMarker) {
+
+        currentMarker.setLatLng(currentPosition);
+
+    } else {
+
+        currentMarker = L.circleMarker(
+            currentPosition,
+            {
+                radius: 9,
+                color: "#ffffff",
+                weight: 3,
+                fillColor: "#16a34a",
+                fillOpacity: 1
+            }
+        ).addTo(routeMap).bindPopup("Your Live Location");
+
+        routeMap.setView(currentPosition, 16);
+    }
+
+    // Update GPS accuracy circle
+
+    if (accuracyCircle) {
+
+        accuracyCircle.setLatLng(currentPosition);
+        accuracyCircle.setRadius(coordinates.accuracy);
+
+    } else {
+
+        accuracyCircle = L.circle(
+            currentPosition,
+            {
+                radius: coordinates.accuracy,
+                color: "#16a34a",
+                weight: 1,
+                fillOpacity: 0.08
+            }
+        ).addTo(routeMap);
+    }
+
+    // IMPORTANT:
+    // Save GPS even when accuracy is poor.
+    // Pause deviation detection until GPS becomes reliable.
+
     if (coordinates.accuracy > MAX_GPS_ACCURACY) {
+
+        await saveGpsRecord(position, 0, 0);
+
+        if (!isNavigating) return;
 
         updateDeviationPanel(
             NaN,
             "error",
-            `GPS accuracy is approximately ${Math.round(coordinates.accuracy)} metres. Waiting for a more accurate location.`
+            "GPS detected, but accuracy is approximately " +
+            Math.round(coordinates.accuracy) +
+            " metres. Waiting for a better GPS signal."
         );
 
-        showStatus("GPS accuracy is low. Waiting for a better GPS signal.");
+        showStatus(
+            "GPS detected. Accuracy: " +
+            Math.round(coordinates.accuracy) +
+            " metres. GPS record saved. Deviation checking paused."
+        );
 
         return;
     }
 
+    // Calculate distance from original route
+
     const distance = getDistanceFromRoute(currentPosition);
+
+    // Calculate heading change
 
     let headingChange = 0;
 
@@ -459,7 +539,9 @@ async function handleLocationUpdate(position) {
     ) {
 
         headingChange = Math.abs(
-            ((coordinates.heading - previousHeading + 540) % 360) - 180
+            (
+                (coordinates.heading - previousHeading + 540) % 360
+            ) - 180
         );
     }
 
@@ -467,20 +549,7 @@ async function handleLocationUpdate(position) {
         previousHeading = coordinates.heading;
     }
 
-    // Update current location marker
-
-    if (currentMarker) {
-
-        currentMarker.setLatLng(currentPosition);
-
-    } else {
-
-        currentMarker = L.marker(currentPosition)
-            .addTo(map)
-            .bindPopup("Current Location");
-    }
-
-    // Determine route deviation
+    // Detect deviation
 
     const isDeviating = distance > DEVIATION_THRESHOLD;
 
@@ -489,14 +558,14 @@ async function handleLocationUpdate(position) {
         updateDeviationPanel(
             distance,
             "warning",
-            "You have moved away from your original route. Return to the original route when it is safe."
+            "You have moved away from your original route. Return when it is safe."
         );
 
         showStatus(
-            `Route deviation detected: ${Math.round(distance)} metres from the original route.`
+            "Route deviation detected: " +
+            Math.round(distance) +
+            " metres from original route."
         );
-
-        // Record warning only when crossing into deviation state
 
         if (!previousDeviationState) {
             addWarningToHistory(distance);
@@ -507,17 +576,19 @@ async function handleLocationUpdate(position) {
         updateDeviationPanel(
             distance,
             "normal",
-            "You are following your original route. No automatic rerouting is being performed."
+            "You are following your original route."
         );
 
-        showStatus("You are following your locked route.");
+        showStatus("You are following your original route.");
     }
 
     previousDeviationState = isDeviating;
 
-    // Save GPS record
+    // Save GPS information
 
-    saveGpsRecord(position, distance, headingChange);
+    await saveGpsRecord(position, distance, headingChange);
+
+    if (!isNavigating) return;
 
     // Request ML prediction
 
@@ -527,172 +598,272 @@ async function handleLocationUpdate(position) {
         headingChange
     );
 
-    if (!isNavigating) return;
-
-    if (prediction && prediction.status === "model_not_trained") {
-
-        console.info("ML model is not trained yet.");
-
-    } else if (
-        prediction &&
-        prediction.deviation_prediction !== undefined
-    ) {
-
-        console.info(
-            "ML prediction:",
-            prediction.deviation_prediction,
-            "Risk:",
-            prediction.risk_probability
-        );
-
-    } else if (
-        prediction &&
-        prediction.status === "model_error"
-    ) {
-
-        console.warn("ML model error:", prediction.message);
+    if (prediction) {
+        console.log("ML prediction:", prediction);
     }
 }
 
-
-// ==========================================
-// GPS ERROR
-// ==========================================
+// ============================================
+// GPS ERROR HANDLER
+// ============================================
 
 function handleLocationError(error) {
 
-    let message = "GPS location unavailable.";
+    console.error("GPS error:", error);
+
+    let message = "Unable to retrieve your GPS location.";
 
     if (error.code === 1) {
-        message = "Location permission denied. Allow location access.";
-    } else if (error.code === 2) {
-        message = "GPS position unavailable.";
-    } else if (error.code === 3) {
-        message = "GPS request timed out. Waiting for another update.";
-    }
 
-    updateDeviationPanel(
-        NaN,
-        "error",
-        message
-    );
+        message =
+            "Location permission denied. Allow location access in your browser.";
+
+    } else if (error.code === 2) {
+
+        message =
+            "GPS position is unavailable. Try again outdoors.";
+
+    } else if (error.code === 3) {
+
+        message =
+            "GPS request timed out. Waiting for another location update.";
+    }
 
     showStatus(message);
 }
 
-
-// ==========================================
-// START NAVIGATION
-// ==========================================
-
-async function startNavigation() {
-
-    if (!routeCoordinates.length) {
-        showStatus("Find a route before starting navigation.");
-        return;
-    }
-
-    if (!navigator.geolocation) {
-        showStatus("GPS is not supported by this browser.");
-        return;
-    }
-
-    if (isNavigating) return;
-
-    try {
-
-        activeJourneyId = await createJourney();
-
-        isNavigating = true;
-
-        previousHeading = null;
-        previousDeviationState = false;
-
-        updateDeviationPanel(
-            NaN,
-            "waiting",
-            "Waiting for an accurate GPS location."
-        );
-
-        watchId = navigator.geolocation.watchPosition(
-            handleLocationUpdate,
-            handleLocationError,
-            {
-                enableHighAccuracy: true,
-                maximumAge: 0,
-                timeout: 15000
-            }
-        );
-
-        showStatus("Navigation started. Original route is locked.");
-
-        loadDashboard();
-
-    } catch (error) {
-
-        isNavigating = false;
-        activeJourneyId = null;
-
-        showStatus(error.message);
-    }
-}
-
-
-// ==========================================
+// ============================================
 // STOP NAVIGATION
-// ==========================================
+// ============================================
 
 function stopNavigation() {
 
-    isNavigating = false;
-
-    if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
+    if (!isNavigating) {
+        showStatus("Navigation is already stopped.");
+        return;
     }
 
-    activeJourneyId = null;
-    previousHeading = null;
-    previousDeviationState = false;
+    isNavigating = false;
+
+    if (gpsWatchId !== null) {
+
+        navigator.geolocation.clearWatch(gpsWatchId);
+
+        gpsWatchId = null;
+    }
+
+    showStatus("Live navigation stopped.");
 
     updateDeviationPanel(
         NaN,
-        "waiting",
-        "Navigation stopped. Start a new journey to resume monitoring."
+        "normal",
+        "Navigation stopped. Your original route remains available."
     );
-
-    showStatus("Navigation stopped.");
-
-    loadDashboard();
 }
 
+// ============================================
+// SAVE GPS RECORD
+// ============================================
 
-// ==========================================
+async function saveGpsRecord(position, distance, headingChange) {
+
+    if (!currentJourneyId) {
+        console.error("Cannot save GPS: Journey ID is missing.");
+        return false;
+    }
+
+    try {
+
+        const coordinates = position.coords;
+
+        await apiRequest(
+            "/api/gps",
+            {
+                method: "POST",
+                body: JSON.stringify({
+                    journey_id: currentJourneyId,
+                    latitude: coordinates.latitude,
+                    longitude: coordinates.longitude,
+                    accuracy: coordinates.accuracy,
+                    speed: coordinates.speed,
+                    heading: coordinates.heading,
+                    heading_change: headingChange,
+                    distance_from_route: distance
+                })
+            }
+        );
+
+        console.log(
+            "GPS record saved successfully. Accuracy:",
+            coordinates.accuracy,
+            "metres."
+        );
+
+        // Refresh dashboard
+
+        await loadDashboardStats();
+
+        return true;
+
+    } catch (error) {
+
+        console.error("GPS storage error:", error);
+
+        showStatus(
+            "GPS detected, but saving failed: " + error.message
+        );
+
+        return false;
+    }
+}
+
+// ============================================
+// MACHINE LEARNING PREDICTION
+// ============================================
+
+async function getMLPrediction(
+    position,
+    distance,
+    headingChange
+) {
+
+    try {
+
+        const coordinates = position.coords;
+
+        const result = await apiRequest(
+            "/api/ml/predict",
+            {
+                method: "POST",
+                body: JSON.stringify({
+                    gps_accuracy: coordinates.accuracy,
+                    speed: coordinates.speed || 0,
+                    distance_from_route: distance,
+                    heading_change: headingChange
+                })
+            }
+        );
+
+        return result;
+
+    } catch (error) {
+
+        console.error("ML prediction error:", error);
+
+        return null;
+    }
+}
+
+// ============================================
+// DEVIATION PANEL
+// ============================================
+
+function updateDeviationPanel(distance, state, message) {
+
+    const status = document.getElementById("deviationStatus");
+    const distanceElement = document.getElementById("deviationDistance");
+    const messageElement = document.getElementById("deviationMessage");
+
+    if (!status || !distanceElement || !messageElement) return;
+
+    status.className = "deviation-status";
+
+    if (state === "warning") {
+
+        status.classList.add("warning");
+        status.textContent = "Route Deviation";
+
+    } else if (state === "error") {
+
+        status.classList.add("error");
+        status.textContent = "GPS Accuracy Issue";
+
+    } else {
+
+        status.textContent = "Route Protected";
+    }
+
+    distanceElement.textContent = Number.isFinite(distance)
+        ? Math.round(distance)
+        : "--";
+
+    messageElement.textContent = message;
+}
+
+// ============================================
+// WARNING HISTORY
+// ============================================
+
+function addWarningToHistory(distance) {
+
+    warningHistory.unshift({
+        distance: Math.round(distance),
+        time: new Date().toLocaleTimeString()
+    });
+
+    renderWarningHistory();
+}
+
+function renderWarningHistory() {
+
+    const container = document.getElementById("warningHistory");
+
+    if (!container) return;
+
+    container.innerHTML = "";
+
+    if (!warningHistory.length) {
+
+        const empty = document.createElement("p");
+
+        empty.className = "warning-empty";
+        empty.textContent = "No deviation warnings recorded.";
+
+        container.appendChild(empty);
+
+        return;
+    }
+
+    warningHistory.forEach(function (warning) {
+
+        const item = document.createElement("div");
+
+        item.className = "warning-item";
+
+        item.textContent =
+            "Deviation: " +
+            warning.distance +
+            " metres | " +
+            warning.time;
+
+        container.appendChild(item);
+    });
+}
+
+// ============================================
 // DASHBOARD STATISTICS
-// ==========================================
+// ============================================
 
 async function loadDashboardStats() {
 
     try {
 
-        const response = await fetch("/api/dashboard/stats");
+        const data = await apiRequest("/api/dashboard/stats");
 
-        if (!response.ok) {
-            throw new Error("Could not load dashboard statistics.");
+        const totalJourneys = document.getElementById("totalJourneys");
+        const totalGpsRecords = document.getElementById("totalGpsRecords");
+        const totalDeviations = document.getElementById("totalDeviations");
+
+        if (totalJourneys) {
+            totalJourneys.textContent = data.total_journeys ?? 0;
         }
 
-        const data = await response.json();
-
-        if (totalJourneysElement) {
-            totalJourneysElement.textContent = data.total_journeys;
+        if (totalGpsRecords) {
+            totalGpsRecords.textContent = data.total_gps_records ?? 0;
         }
 
-        if (totalGpsRecordsElement) {
-            totalGpsRecordsElement.textContent = data.total_gps_records;
-        }
-
-        if (totalDeviationsElement) {
-            totalDeviationsElement.textContent = data.total_deviations;
+        if (totalDeviations) {
+            totalDeviations.textContent = data.total_deviations ?? 0;
         }
 
     } catch (error) {
@@ -701,36 +872,31 @@ async function loadDashboardStats() {
     }
 }
 
-
-// ==========================================
+// ============================================
 // JOURNEY HISTORY
-// ==========================================
+// ============================================
 
 async function loadJourneyHistory() {
 
-    if (!journeyHistoryElement) return;
+    const tableBody = document.getElementById("journeyHistory");
+
+    if (!tableBody) return;
 
     try {
 
-        const response = await fetch("/api/journeys");
+        const journeys = await apiRequest("/api/journeys");
 
-        if (!response.ok) {
-            throw new Error("Could not load journey history.");
-        }
-
-        const journeys = await response.json();
-
-        journeyHistoryElement.innerHTML = "";
+        tableBody.innerHTML = "";
 
         if (!journeys.length) {
 
-            journeyHistoryElement.innerHTML =
-                '<tr><td colspan="5">No journeys recorded yet.</td></tr>';
+            tableBody.innerHTML =
+                '<tr><td colspan="5" class="empty-state">No journeys recorded yet.</td></tr>';
 
             return;
         }
 
-        journeys.forEach(journey => {
+        journeys.forEach(function (journey) {
 
             const row = document.createElement("tr");
 
@@ -739,42 +905,52 @@ async function loadJourneyHistory() {
                 journey.start_location,
                 journey.destination,
                 journey.created_at
+                    ? new Date(journey.created_at).toLocaleString()
+                    : "Not available"
             ];
 
-            values.forEach(value => {
+            values.forEach(function (value) {
 
                 const cell = document.createElement("td");
-                cell.textContent = value ?? "";
+
+                cell.textContent = value ?? "--";
 
                 row.appendChild(cell);
             });
 
             const actionCell = document.createElement("td");
 
-            const summaryButton = document.createElement("button");
+            const button = document.createElement("button");
 
-            summaryButton.textContent = "AI Summary";
+            button.textContent = "AI Summary";
+            button.type = "button";
+            button.style.width = "auto";
+            button.style.marginTop = "0";
+            button.style.padding = "8px 12px";
 
-            summaryButton.addEventListener("click", () => {
-                getAssistantSummary(journey.id);
+            button.addEventListener("click", function (event) {
+                event.preventDefault();
+                generateAssistantSummary(journey.id);
             });
 
-            actionCell.appendChild(summaryButton);
+            actionCell.appendChild(button);
             row.appendChild(actionCell);
 
-            journeyHistoryElement.appendChild(row);
+            tableBody.appendChild(row);
         });
 
     } catch (error) {
 
         console.error("Journey history error:", error);
+
+        tableBody.innerHTML =
+            '<tr><td colspan="5">Could not load journey history.</td></tr>';
     }
 }
 
-
-// ==========================================
-// LOAD DASHBOARD
-// ==========================================
+// ============================================
+// REFRESH DASHBOARD
+// ============================================
 
 async function loadDashboard() {
 
@@ -784,72 +960,100 @@ async function loadDashboard() {
     ]);
 }
 
-
-// ==========================================
+// ============================================
 // LLM JOURNEY SUMMARY
-// ==========================================
+// ============================================
 
-async function getAssistantSummary(journeyId) {
+async function generateAssistantSummary(journeyId) {
 
-    if (assistantOutputElement) {
-        assistantOutputElement.textContent =
-            "Generating journey analysis...";
-    }
+    const output = document.getElementById("assistantOutput");
+
+    if (!output) return;
+
+    output.textContent = "Generating journey intelligence summary...";
 
     try {
 
-        const response = await fetch("/api/assistant/summary", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                journey_id: journeyId
-            })
-        });
+        const result = await apiRequest(
+            "/api/assistant/summary",
+            {
+                method: "POST",
+                body: JSON.stringify({
+                    journey_id: journeyId
+                })
+            }
+        );
 
-        const data = await response.json();
-
-        if (!response.ok) {
-            throw new Error(data.error || "AI summary failed.");
-        }
-
-        assistantOutputElement.textContent = data.summary;
+        output.textContent =
+            result.summary ||
+            result.message ||
+            result.analysis ||
+            JSON.stringify(result, null, 2);
 
     } catch (error) {
 
-        if (assistantOutputElement) {
-            assistantOutputElement.textContent = error.message;
-        }
+        output.textContent =
+            "Could not generate summary: " + error.message;
     }
 }
 
-
-// ==========================================
+// ============================================
 // BUTTON EVENTS
-// ==========================================
+// ============================================
 
 if (findRouteButton) {
-    findRouteButton.addEventListener("click", findRoute);
+
+    findRouteButton.addEventListener("click", function (event) {
+
+        event.preventDefault();
+
+        findOriginalRoute();
+    });
 }
 
 if (startNavigationButton) {
-    startNavigationButton.addEventListener("click", startNavigation);
+
+    startNavigationButton.addEventListener("click", function (event) {
+
+        event.preventDefault();
+
+        startNavigation();
+    });
 }
 
 if (stopNavigationButton) {
-    stopNavigationButton.addEventListener("click", stopNavigation);
+
+    stopNavigationButton.addEventListener("click", function (event) {
+
+        event.preventDefault();
+
+        stopNavigation();
+    });
 }
 
+// ============================================
+// INITIAL APPLICATION STARTUP
+// ============================================
 
-// ==========================================
-// INITIAL LOAD
-// ==========================================
+function startRouteGuard() {
 
-loadDashboard();
+    initializeMap();
 
-updateDeviationPanel(
-    NaN,
-    "waiting",
-    "Plan a journey and start navigation to activate route protection."
-);
+    loadDashboard();
+
+    renderWarningHistory();
+
+    console.log("RouteGuard frontend loaded successfully.");
+}
+
+if (document.readyState === "loading") {
+
+    document.addEventListener(
+        "DOMContentLoaded",
+        startRouteGuard
+    );
+
+} else {
+
+    startRouteGuard();
+}
